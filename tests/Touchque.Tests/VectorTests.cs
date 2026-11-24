@@ -12,6 +12,54 @@ namespace Touchque.Tests;
 public class VectorTests
 {
     [Fact]
+    public void OfflineDeviceCodeVectors()
+    {
+        var fx = Paths.Fixture("offline-device-vectors.json");
+        foreach (var c in (JsonArray)fx["normalize"]!)
+        {
+            Assert.Equal((string?)c!["expected"], OfflineResource.NormalizeDeviceCode((string)c["input"]!));
+        }
+        foreach (var c in (JsonArray)fx["codes"]!)
+        {
+            Assert.Equal((string)c!["expectedCode"]!, OfflineResource.NormalizeDeviceCode((string)c["expectedCode"]!));
+        }
+        Assert.Equal((string)fx["slotQr"]!["expectedFormatted"]!, OfflineResource.FormatDeviceCode((string)fx["slotQr"]!["expectedCode"]!));
+        Assert.Equal("5KMY9-TPZAQ", OfflineResource.FormatDeviceCode(" 5kmy9 tpzaq\n"));
+        Assert.Equal(((string?)null, (string?)null, (string?)null), (OfflineResource.NormalizeDeviceCode(null), OfflineResource.NormalizeDeviceCode("5KMY9-TPZAQ1"), OfflineResource.FormatDeviceCode("5KMY9-TPZA")));
+
+        var d = fx["digest"]!;
+        var kdf = new OfflineDeviceKdf { Name = (string)d["kdf"]!["name"]!, Iterations = (int)d["kdf"]!["iterations"]!, Length = (int)d["kdf"]!["length"]! };
+        var slot = new OfflineDeviceSlot
+        {
+            Index = (long)d["index"]!,
+            Salt = Convert.ToBase64String(Convert.FromHexString((string)d["saltHex"]!)),
+            Digest = Convert.ToBase64String(Convert.FromHexString((string)d["expectedDigestHex"]!)),
+        };
+        Assert.True(OfflineResource.VerifyDeviceCode(kdf, slot, (string)d["code"]!));
+        Assert.True(OfflineResource.VerifyDeviceCode(kdf, slot, ((string)fx["slotQr"]!["expectedFormatted"]!).ToLowerInvariant()));
+        Assert.False(OfflineResource.VerifyDeviceCode(kdf, slot, "PDG4MSATZB")); // another slot's code
+        Assert.False(OfflineResource.VerifyDeviceCode(kdf, slot with { Index = slot.Index + 1 }, (string)d["code"]!)); // the index is in the salt
+        Assert.False(OfflineResource.VerifyDeviceCode(kdf with { Name = "scrypt" }, slot, (string)d["code"]!));
+        Assert.False(OfflineResource.VerifyDeviceCode(kdf with { Length = 32 }, slot, (string)d["code"]!));
+        Assert.False(OfflineResource.VerifyDeviceCode(kdf, slot with { Salt = "not base64!" }, (string)d["code"]!));
+    }
+
+    [Fact]
+    public void OfflineDeviceCodeRefusesAMalformedCodeWithoutComputing()
+    {
+        // A billion iterations would take minutes: an answer in time means nothing was computed.
+        var slow = new OfflineDeviceKdf { Name = "pbkdf2-sha256", Iterations = 1_000_000_000, Length = 16 };
+        var zero = Convert.ToBase64String(new byte[16]);
+        var slot = new OfflineDeviceSlot { Index = 7, Salt = zero, Digest = zero };
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var typed in new[] { "", "5KMY9TPZA", "5KMY9TPZAQ1", "ABCDEFGHI0", "ABCDEFGHIO", "5KMY9_TPZAQ", "5KMY9TPZAÉ" })
+        {
+            Assert.False(OfflineResource.VerifyDeviceCode(slow, slot, typed));
+        }
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public void SignatureVectors()
     {
         var fx = Paths.Fixture("signature-vectors.json");

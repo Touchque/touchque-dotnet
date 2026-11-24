@@ -493,6 +493,67 @@ public class ContractTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OfflineChallengeCompactQrForATerminal()
+    {
+        var tq = _api.Client();
+        var ch = await tq.Offline.ChallengeAsync(new OfflineChallengeOptions { ExternalUsername = "ssh@acme.com", QrFormat = "compact", IncludeQrTerminal = true });
+        var body = (await _api.CallsAsync()).Last(c => (string)c!["path"]! == "/offline/challenge")!["body"]!;
+        Assert.Equal(("compact", true), ((string)body["qrFormat"]!, (bool)body["includeQrTerminal"]!));
+        Assert.StartsWith("TQ3:", ch.Qr);
+        Assert.Equal("compact", ch.QrFormat);
+        Assert.Contains("\n", ch.QrTerminal);
+
+        var standard = await tq.Offline.ChallengeAsync(new OfflineChallengeOptions { ExternalUsername = "ssh@acme.com" });
+        body = (await _api.CallsAsync()).Last(c => (string)c!["path"]! == "/offline/challenge")!["body"]!;
+        Assert.Null(body["qrFormat"]);
+        Assert.Null(body["includeQrTerminal"]);
+        Assert.StartsWith("TQ2.", standard.Qr);
+        Assert.Equal("standard", standard.QrFormat);
+        Assert.Null(standard.QrTerminal);
+    }
+
+    /// <summary>The shared fake answers 1,000 iterations, and the code of slot i is "ABCDEFGH" + two alphabet characters from i.</summary>
+    private static string FakeDeviceCode(int index)
+    {
+        const string a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        return "ABCDEFGH" + a[index % 32] + a[index / 32 % 32];
+    }
+
+    [Fact]
+    public async Task OfflineDevicePacksIssueCheckReportRevoke()
+    {
+        await _api.LinkAsync("jane@acme.com");
+        var tq = _api.Client();
+        var scope = new OfflineDeviceScope { Id = "pc-0f1e2d3c4b5a6978", Name = "LAPTOP-JANE" };
+        async Task<JsonNode> Last(string path) => (await _api.CallsAsync()).Last(c => (string)c!["path"]! == path)!["body"]!;
+
+        var pack = await tq.Offline.IssueDevicePackAsync(new OfflineDevicePackOptions { ExternalUsername = "jane@acme.com", Scope = scope, Account = "ACME\\jane", Count = 3 });
+        JsonAssert.Equal(new { externalUsername = "jane@acme.com", scope = new { id = scope.Id, name = scope.Name }, account = "ACME\\jane", count = 3 }, await Last("/offline/device-packs"));
+        Assert.Equal(new long[] { 1, 2, 3 }, pack.Slots.Select(s => s.Index));
+        Assert.Equal(("0123456789abcdef", 10, 1000, "TQ4:SLOT1"), (pack.Scope.Epoch, pack.CodeLength, pack.Kdf.Iterations, pack.Slots[0].Qr));
+        Assert.True(pack.ValidUntil > DateTimeOffset.UtcNow);
+        Assert.True(OfflineResource.VerifyDeviceCode(pack.Kdf, pack.Slots[0], OfflineResource.FormatDeviceCode(FakeDeviceCode(1))!.ToLowerInvariant()));
+        Assert.False(OfflineResource.VerifyDeviceCode(pack.Kdf, pack.Slots[0], FakeDeviceCode(2)));
+        Assert.True(OfflineResource.VerifyDeviceCode(pack.Kdf, pack.Slots[1], FakeDeviceCode(2)));
+        // The next pack continues the indexes.
+        var again = await tq.Offline.IssueDevicePackAsync(new OfflineDevicePackOptions { ExternalUsername = "jane@acme.com", Scope = scope, Account = "ACME\\jane", Count = 2, ValidDays = 7 });
+        Assert.Equal(new long[] { 4, 5 }, again.Slots.Select(s => s.Index));
+
+        var at = new DateTimeOffset(2026, 11, 12, 11, 30, 0, TimeSpan.FromHours(3));
+        var report = await tq.Offline.ReportDevicePackUseAsync(scope.Id, "jane@acme.com", new[] { new OfflineDeviceUse(1, at), new OfflineDeviceUse(99, at) });
+        Assert.Equal((1, 1), (report.Recorded, report.Ignored));
+        JsonAssert.Equal(new { scopeId = scope.Id, externalUsername = "jane@acme.com", used = new[] { new { index = 1, at = "2026-11-12T08:30:00.000Z" }, new { index = 99, at = "2026-11-12T08:30:00.000Z" } } }, await Last("/offline/device-packs/report"));
+        Assert.Equal(404, (await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.ReportDevicePackUseAsync("pc-other", "jane@acme.com", new[] { new OfflineDeviceUse(1, at) }))).Status);
+
+        Assert.Equal(1, (await tq.Offline.RevokeDeviceScopeAsync(scope.Id, reason: "lost")).Revoked);
+        JsonAssert.Equal(new { scopeId = scope.Id, reason = "lost" }, await Last("/offline/device-packs/revoke"));
+        Assert.Equal(409, (await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.IssueDevicePackAsync(new OfflineDevicePackOptions { ExternalUsername = "jane@acme.com", Scope = scope, Account = "ACME\\jane" }))).Status);
+        Assert.Equal(404, (await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.IssueDevicePackAsync(new OfflineDevicePackOptions { ExternalUsername = "nobody@acme.com", Scope = scope, Account = "ACME\\nobody" }))).Status);
+        await _api.OptsAsync(new { devicePacksDisabled = true });
+        Assert.Equal(403, (await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.IssueDevicePackAsync(new OfflineDevicePackOptions { ExternalUsername = "jane@acme.com", Scope = new OfflineDeviceScope { Id = "pc-2", Name = "KIOSK" }, Account = "kiosk" }))).Status);
+    }
+
+    [Fact]
     public async Task GuardFrozenRateLimitedBlocked()
     {
         await _api.LinkAsync("blocked@acme.com");

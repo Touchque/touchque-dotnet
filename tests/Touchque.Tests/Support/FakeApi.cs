@@ -111,7 +111,6 @@ public sealed class FakeApi : IAsyncLifetime
     }
 
     public async Task<JsonObject?> LastCheckAsync() => await GetAsync("/__test/last-check") as JsonObject;
-    public async Task<JsonObject?> LastDeviceRiskSearchAsync() => await GetAsync("/__test/last-device-risk-search") as JsonObject;
 }
 
 [CollectionDefinition("fake-api")]

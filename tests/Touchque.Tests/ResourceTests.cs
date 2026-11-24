@@ -40,6 +40,14 @@ public class ResourceTests : IAsyncLifetime
     };
 
     [Fact]
+    public async Task RiskCheckPassesTheDeviceRiskIdentificationThrough()
+    {
+        var r = await _api.Client().Risk.CheckAsync(new RiskCheckOptions { ExternalUsername = User, DeviceRiskRequestId = "dre_aaaaaaaaaaaaaaaaaaaaaa" });
+        Assert.True(r.Prompt);
+        Assert.Equal("dre_aaaaaaaaaaaaaaaaaaaaaa", (string?)(await _api.LastCheckAsync())!["deviceRiskRequestId"]);
+    }
+
+    [Fact]
     public async Task RiskCheckAsksForANewBrowserAndSendsNothingToThePhone()
     {
         var tq = _api.Client();

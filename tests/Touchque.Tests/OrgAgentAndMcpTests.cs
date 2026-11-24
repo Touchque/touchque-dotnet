@@ -172,13 +172,31 @@ public class OrgAgentAndMcpTests : IAsyncLifetime
     }
 
     [Fact]
+    public void MatchTotpVerifierReadsTwoDigestsAStepWhenDigestsPerStepIsAbsent()
+    {
+        var salt = Enumerable.Repeat((byte)7, 16).ToArray();
+        const long from = 1000;
+        byte[] H(string code, long step) => Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(code), salt.Concat(Encoding.UTF8.GetBytes(":" + step)).ToArray(), 10, HashAlgorithmName.SHA256, 4);
+        var parts = new List<byte>();
+        for (var s = from; s < from + 4; s++) { parts.AddRange(H("AAAAAA2", s)); parts.AddRange(H("BBBBBB2", s)); }
+        var v = new OfflineTotpVerifiers { StepSeconds = 30, FromStep = from, Steps = 4, NotAfterStep = from + 3, Kdf = new OfflineTotpKdf { Name = "pbkdf2-sha256", Iterations = 10, Length = 4 } };
+        var user = new OfflineTotpVerifierUser { ExternalUsername = "a@b.com", FromStep = from, Salt = Convert.ToBase64String(salt), Digests = Convert.ToBase64String(parts.ToArray()) };
+        var at = DateTimeOffset.FromUnixTimeSeconds((from + 1) * 30 + 5);
+        Assert.Equal(from + 1, OfflineResource.MatchTotpVerifier(v, user, "aaa-aaa2", at));
+        Assert.Equal(from + 1, OfflineResource.MatchTotpVerifier(v, user, "BBBBBB2", at));
+        Assert.Null(OfflineResource.MatchTotpVerifier(v, user, "CCCCCC2", at));
+    }
+
+    [Fact]
     public async Task OutageVerifiersFetchThenMatchOffline()
     {
         await _api.LinkAsync("vpn@example.com");
         var tq = _api.Client();
         var now = DateTimeOffset.UtcNow;
         var step = now.ToUnixTimeSeconds() / 30;
-        var v = await tq.Offline.TotpVerifiersAsync(new[] { "vpn@example.com", "nobody@example.com" }, step - 1, 4);
+        var v = await tq.Offline.TotpVerifiersAsync(new[] { "vpn@example.com", "nobody@example.com" }, new OfflineOutageScope { Id = "acme", Name = "Acme" }, step - 1, 4);
+        Assert.Equal(1, v.DigestsPerStep);
+        Assert.Equal("acme", v.Scope!.Id);
         var user = Assert.Single(v.Users);
         Assert.Equal("vpn@example.com", user.ExternalUsername);
         Assert.Equal(step, OfflineResource.MatchTotpVerifier(v, user, "k7p-2qxa", now));
@@ -186,6 +204,6 @@ public class OrgAgentAndMcpTests : IAsyncLifetime
         Assert.Null(OfflineResource.MatchTotpVerifier(v, user, "K7P2QXA", now.AddHours(1)));
         Assert.Null(OfflineResource.MatchTotpVerifier(v, user, "K7P2QX1", now));
         await _api.OptsAsync(new { outageVerifiersDisabled = true });
-        await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.TotpVerifiersAsync(new[] { "vpn@example.com" }));
+        await Assert.ThrowsAsync<TouchqueApiException>(() => tq.Offline.TotpVerifiersAsync(new[] { "vpn@example.com" }, new OfflineOutageScope { Id = "acme", Name = "Acme" }));
     }
 }

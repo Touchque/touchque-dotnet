@@ -44,7 +44,6 @@ public sealed class TouchqueClient
         Identity = new IdentityResource(_http);
         Mobile = new MobileResource(_http);
         QrPairings = new QrPairingsResource(_http);
-        DeviceRisk = new DeviceRiskResource(_http);
         SafeGuard = new SafeGuardResource(_http);
     }
 
@@ -89,9 +88,6 @@ public sealed class TouchqueClient
 
     /// <summary>Pairing a browser by QR code: the phone that scans it is the one asked to approve.</summary>
     public QrPairingsResource QrPairings { get; }
-
-    /// <summary>Device risk: the device on your sign-up, reset, sign-in or approval page (a paid add-on).</summary>
-    public DeviceRiskResource DeviceRisk { get; }
 
     /// <summary>Safe Guard: Safe transactions approved on the approver's phone, for TouchqueSafeGuard.</summary>
     public SafeGuardResource SafeGuard { get; }

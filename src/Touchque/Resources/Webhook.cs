@@ -76,10 +76,6 @@ public sealed class WebhookResource
     public const string EventDeviceUnlinked = "DEVICE_UNLINKED";
     public const string EventPasskeyRegistered = "PASSKEY_REGISTERED";
     public const string EventPasskeyDeleted = "PASSKEY_DELETED";
-    /// <summary>Device risk: an identification or a DeviceRisk.CheckAsync raised a signal that asks for more. Never a trait.</summary>
-    public const string EventDeviceRiskSignal = "DEVICE_RISK_SIGNAL";
-    /// <summary>Device risk: an alert rule of the workspace went off.</summary>
-    public const string EventDeviceRiskAlert = "DEVICE_RISK_ALERT";
     /// <summary>After the call, the user confirmed a provisional approval was theirs: critical actions are allowed again.</summary>
     public const string EventApprovalReconfirmed = "APPROVAL_RECONFIRMED";
     /// <summary>The user took an approval back (reason COACHED or UNDO): end the session built on it.</summary>

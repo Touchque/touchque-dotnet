@@ -96,9 +96,12 @@ public sealed record RiskCheckOptions
     public string? BrowserProof { get; init; }
     /// <summary>The end user's page check from <c>@touchque/web</c>: software driving the browser is never silent.</summary>
     public string? ClientSignals { get; init; }
-    /// <summary>The page's device report from <c>@touchque/web</c> (<c>deviceRisk.collect</c>): a device signal is never silent.</summary>
+    /// <summary>The Touchque Device Risk report (from the Device Risk SDK's <c>collect</c> call), passed through untouched; optional. A device signal is never silent.</summary>
     public string? DeviceRisk { get; init; }
-    /// <summary>The page's identification (<c>deviceRisk.identify()</c>), preferred over DeviceRisk; for this account only.</summary>
+    /// <summary>
+    /// The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
+    /// Preferred over <see cref="DeviceRisk"/>; for this account only.
+    /// </summary>
     public string? DeviceRiskRequestId { get; init; }
     /// <summary>Your own limit on how long ago the last phone approval in this browser may be; 0 = always ask. Touchque never goes beyond 7 days.</summary>
     public int? MaxAgeSeconds { get; init; }
