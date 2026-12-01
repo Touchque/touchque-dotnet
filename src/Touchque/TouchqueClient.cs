@@ -102,6 +102,9 @@ public sealed class TouchqueClient
     /// Starts an approval and returns at once: show the step in your UI. <c>waiting</c>
     /// with <c>Number</c>: show the number, the user picks it on the phone. <c>enroll</c>:
     /// show <c>Enroll.QrCodeDataUrl</c> so the user links the Touchque app first.
+    /// Throws <see cref="TouchqueRiskUnavailableException"/> (<c>Retryable</c>, <c>RetryAfter</c>,
+    /// <c>CaseCode</c>) when the risk check gave no verdict and the workspace refuses then; the
+    /// guards answer it as 503 <c>unavailable</c> with <c>retryAfter</c>.
     /// </summary>
     public Task<Step> StartAsync(string action, StartOptions options, CancellationToken ct = default) =>
         Steps.StartAsync(this, action, options, ct);

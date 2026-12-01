@@ -11,6 +11,11 @@ public sealed class OfflineResource
 {
     private const string CodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private const int DeviceCodeLength = 10;
+    /// <summary>
+    /// Refusals in the API's error shape (<c>{ code, reason? }</c>): the code is the result's
+    /// <c>Reason</c>, and the API's reason (<c>action</c>, <c>risk</c>) its <c>Detail</c>.
+    /// </summary>
+    private static readonly HashSet<string> RefusalCodes = new() { TouchqueErrorCodes.PasskeyRequired, TouchqueErrorCodes.PhoneNotAttested, TouchqueErrorCodes.Blocked };
     private readonly TouchqueHttp _http;
 
     internal OfflineResource(TouchqueHttp http) => _http = http;
@@ -24,6 +29,13 @@ public sealed class OfflineResource
     /// <see cref="OfflineChallengeOptions.QrFormat"/> to "compact" (a smaller <c>TQ3:</c> QR,
     /// same code) and <see cref="OfflineChallengeOptions.IncludeQrTerminal"/> to get
     /// <c>QrTerminal</c>, the QR drawn with Unicode half blocks.
+    /// <para>The QR is a sign-in like a push: pass what the page sent (<c>DeviceRiskRequestId</c>,
+    /// <c>ClientSignals</c>, <c>DeviceRisk</c>) and your <c>SecurityChanges</c> and <c>Context</c> as
+    /// you would to <c>Login.RequestAsync</c>; the answer has <c>CaseCode</c>, <c>Reasons</c> and
+    /// <c>RiskLevel</c>. Refusals throw <see cref="TouchqueApiException"/>: 403
+    /// <c>passkey_required</c> (<c>Reason</c> <c>action</c> or <c>risk</c>), <c>phone_not_attested</c>
+    /// or <c>blocked</c> (<c>Reason</c> <c>action</c>), and 503 <c>risk_unavailable</c>
+    /// (<see cref="TouchqueRiskUnavailableException"/>).</para>
     /// </summary>
     public Task<OfflineChallenge> ChallengeAsync(OfflineChallengeOptions options, CancellationToken ct = default)
     {
@@ -35,13 +47,19 @@ public sealed class OfflineResource
         if (options.RequireNumberMatch) body["requireNumberMatch"] = true;
         body.Put("qrFormat", options.QrFormat);
         if (options.IncludeQrTerminal) body["includeQrTerminal"] = true;
+        body.PutEvidence(options.DeviceRiskRequestId, options.DeviceRisk, options.ClientSignals, options.SecurityChanges, options.Context);
+        if (options.PasskeyCapable) body["passkeyCapable"] = true;
         return _http.PostAsync<OfflineChallenge>("/offline/challenge", body, ct);
     }
 
     /// <summary>
     /// Verifies the 7-character code the phone shows. Never throws for a wrong,
     /// expired or used code: check <c>Approved</c>; <c>Reason</c> is invalid_code,
-    /// locked, expired, used, unknown_challenge, request_rejected, too_many_failures or device_not_enrolled.
+    /// locked, expired, used, unknown_challenge, request_rejected, too_many_failures, device_not_enrolled,
+    /// passkey_required, phone_not_attested or blocked. For the last three, <c>Detail</c> says what lay
+    /// behind it when the API names it (<c>action</c>: one of your Touchque Actions, <c>risk</c>: the
+    /// risk check) and <c>CaseCode</c> is the refusal's case code. A 503 <c>risk_unavailable</c>
+    /// throws <see cref="TouchqueRiskUnavailableException"/>, never a result.
     /// </summary>
     public Task<OfflineVerifyResult> VerifyAsync(string challengeId, string code, CancellationToken ct = default) =>
         NotApprovedAsResult(() => _http.PostAsync<OfflineVerifyResult>("/offline/verify", new JsonObject { ["challengeId"] = challengeId, ["code"] = code }, ct));
@@ -51,10 +69,23 @@ public sealed class OfflineResource
     /// action types. <paramref name="requestId"/>: the push this sign-in belongs to; a
     /// code is refused (request_rejected) once the phone rejected it.
     /// </summary>
-    public Task<OfflineVerifyResult> VerifyTotpAsync(string externalUsername, string code, string type = "LOGIN", string? clientIp = null, string? requestId = null, CancellationToken ct = default)
+    public Task<OfflineVerifyResult> VerifyTotpAsync(string externalUsername, string code, string type = "LOGIN", string? clientIp = null, string? requestId = null, CancellationToken ct = default) =>
+        VerifyTotpAsync(new OfflineTotpVerifyOptions { ExternalUsername = externalUsername, Code = code, Type = type, ClientIp = clientIp, RequestId = requestId }, ct);
+
+    /// <summary>
+    /// Verifies the rolling time-based code with every option. Like <see cref="ChallengeAsync"/>,
+    /// it takes the end user's <c>UserAgent</c>, the page's evidence (<c>DeviceRiskRequestId</c>,
+    /// <c>ClientSignals</c>…) and <c>PasskeyCapable</c>, and answers <c>CaseCode</c>, <c>Reasons</c>
+    /// and <c>RiskLevel</c>. A refusal is a result with <c>Reason</c> (<c>passkey_required</c> with
+    /// <c>Detail</c> <c>action</c> or <c>risk</c>, <c>phone_not_attested</c>, <c>blocked</c>); a 503
+    /// <c>risk_unavailable</c> throws <see cref="TouchqueRiskUnavailableException"/>.
+    /// </summary>
+    public Task<OfflineVerifyResult> VerifyTotpAsync(OfflineTotpVerifyOptions options, CancellationToken ct = default)
     {
-        var body = new JsonObject { ["externalUsername"] = externalUsername, ["code"] = code, ["type"] = type };
-        body.Put("clientIp", clientIp).Put("requestId", requestId);
+        var body = new JsonObject { ["externalUsername"] = options.ExternalUsername, ["code"] = options.Code, ["type"] = string.IsNullOrEmpty(options.Type) ? "LOGIN" : options.Type };
+        body.Put("clientIp", options.ClientIp).Put("userAgent", options.UserAgent).Put("requestId", options.RequestId);
+        body.PutEvidence(options.DeviceRiskRequestId, options.DeviceRisk, options.ClientSignals, options.SecurityChanges, options.Context);
+        if (options.PasskeyCapable) body["passkeyCapable"] = true;
         return NotApprovedAsResult(() => _http.PostAsync<OfflineVerifyResult>("/offline/totp/verify", body, ct));
     }
 
@@ -64,7 +95,7 @@ public sealed class OfflineResource
     /// are not the normal time-based code: each scope (an organization, or your own outage
     /// server) has its own, the user's phone shows them under the normal code
     /// ("&lt;name&gt;: code for when Touchque can't be reached") once a call has named the scope
-    /// for the user, and <see cref="VerifyTotpAsync"/> never accepts them. <paramref name="scope"/>
+    /// for the user, and <see cref="VerifyTotpAsync(OfflineTotpVerifyOptions, CancellationToken)"/> never accepts them. <paramref name="scope"/>
     /// is required. Up to 1,000 users and 24,000 user-steps a call; <paramref name="steps"/> 1-480
     /// (default 480, four hours). Check a code with <see cref="MatchTotpVerifier"/>. Requires the
     /// workspace policies offlineTotpEnabled and outageVerifiersEnabled. Fetch again every few
@@ -237,7 +268,18 @@ public sealed class OfflineResource
         }
         catch (TouchqueApiException e) when (e.Status < 500)
         {
-            return new OfflineVerifyResult { Approved = false, Reason = e.Reason ?? e.Code ?? e.Error, AttemptsLeft = e.AttemptsLeft };
+            // POST /offline/totp/verify names what refused the code in blockedBy.
+            var blockedBy = Json.Str(e.Body, "blockedBy") is { Length: > 0 } b ? b : null;
+            if (e.Code is { } code && RefusalCodes.Contains(code))
+            {
+                // A refusal in the API's {code, reason} shape: the code is the reason, and the API's
+                // reason ("action", "risk") says what lay behind it.
+                return new OfflineVerifyResult
+                {
+                    Approved = false, Reason = code, Detail = blockedBy ?? (e.Reason == code ? null : e.Reason), AttemptsLeft = e.AttemptsLeft, CaseCode = e.CaseCode,
+                };
+            }
+            return new OfflineVerifyResult { Approved = false, Reason = e.Reason ?? e.Code ?? e.Error, Detail = blockedBy, AttemptsLeft = e.AttemptsLeft, CaseCode = e.CaseCode };
         }
     }
 }
@@ -264,6 +306,56 @@ public sealed record OfflineChallengeOptions
     public string? QrFormat { get; init; }
     /// <summary>True: the answer also has <c>QrTerminal</c>, the QR drawn with Unicode half blocks for a terminal.</summary>
     public bool IncludeQrTerminal { get; init; }
+    /// <summary>
+    /// The page's Device risk identification as it came, as <see cref="LoginRequestOptions.DeviceRiskRequestId"/>
+    /// takes it: sent whenever it is not null, <c>""</c> included, cut to 64 characters.
+    /// </summary>
+    public string? DeviceRiskRequestId { get; init; }
+    /// <summary>The page's device report from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? DeviceRisk { get; init; }
+    /// <summary>The end user's page check from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? ClientSignals { get; init; }
+    /// <summary>When the user's sign-in security last changed in your system.</summary>
+    public SecurityChanges? SecurityChanges { get; init; }
+    /// <summary>For your Touchque Actions only (<c>event.context</c>); never shown on the phone.</summary>
+    public IReadOnlyDictionary<string, object?>? Context { get; init; }
+    /// <summary>
+    /// Your page can run a passkey ceremony for this sign-in: when Touchque's risk check asks for a
+    /// phishing-resistant approval the QR is refused with <c>passkey_required</c> and your page asks
+    /// for the passkey; without it, the QR keeps its number matching. Sent only when true.
+    /// </summary>
+    public bool PasskeyCapable { get; init; }
+}
+
+/// <summary>Every field of <c>POST /offline/totp/verify</c>.</summary>
+public sealed record OfflineTotpVerifyOptions
+{
+    public required string ExternalUsername { get; init; }
+    /// <summary>The code the user typed.</summary>
+    public required string Code { get; init; }
+    /// <summary>The action the code is for (default <c>LOGIN</c>); critical actions are refused.</summary>
+    public string Type { get; init; } = "LOGIN";
+    /// <summary>The end user's IP.</summary>
+    public string? ClientIp { get; init; }
+    /// <summary>The end user's User-Agent, for the risk engine.</summary>
+    public string? UserAgent { get; init; }
+    /// <summary>The push this sign-in belongs to: a code is refused (request_rejected) once the phone rejected it.</summary>
+    public string? RequestId { get; init; }
+    /// <summary>
+    /// The page's Device risk identification as it came, as <see cref="LoginRequestOptions.DeviceRiskRequestId"/>
+    /// takes it: sent whenever it is not null, <c>""</c> included, cut to 64 characters.
+    /// </summary>
+    public string? DeviceRiskRequestId { get; init; }
+    /// <summary>The page's device report from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? DeviceRisk { get; init; }
+    /// <summary>The end user's page check from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? ClientSignals { get; init; }
+    /// <summary>When the user's sign-in security last changed in your system.</summary>
+    public SecurityChanges? SecurityChanges { get; init; }
+    /// <summary>For your Touchque Actions only (<c>event.context</c>); never shown on the phone.</summary>
+    public IReadOnlyDictionary<string, object?>? Context { get; init; }
+    /// <summary>Your page can run a passkey ceremony for this sign-in (see <see cref="OfflineChallengeOptions.PasskeyCapable"/>). Sent only when true.</summary>
+    public bool PasskeyCapable { get; init; }
 }
 
 public sealed record OfflineChallenge : TouchqueObject
@@ -283,17 +375,34 @@ public sealed record OfflineChallenge : TouchqueObject
     public bool TotpAvailable { get; init; }
     /// <summary>Number matching: print it under the QR.</summary>
     public string? ChallengeCode { get; init; }
+    /// <summary>The "Why?" case code of this decision (<c>K7P-2QX</c>), as on <c>Login.RequestAsync</c>.</summary>
+    public string? CaseCode { get; init; }
+    /// <summary>Why number matching is needed (a fixed list, never a score); null when it is not.</summary>
+    public IReadOnlyList<RiskReason>? Reasons { get; init; }
+    /// <summary>How risky the risk engine found it, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
 }
 
 public sealed record OfflineVerifyResult : TouchqueObject
 {
     public bool Approved { get; init; }
     public string? Reason { get; init; }
+    /// <summary>
+    /// With <c>Reason</c> passkey_required, phone_not_attested or blocked: what lay behind it when the
+    /// API names it (<c>action</c>: one of your Touchque Actions, <c>risk</c>: the risk check).
+    /// </summary>
+    public string? Detail { get; init; }
     public int? AttemptsLeft { get; init; }
     public string? ChallengeId { get; init; }
     /// <summary>The user the code belongs to (trust this, never a name the browser sent).</summary>
     public string? ExternalUsername { get; init; }
     public string? Type { get; init; }
+    /// <summary>The "Why?" case code of this decision (<c>K7P-2QX</c>), to show the user.</summary>
+    public string? CaseCode { get; init; }
+    /// <summary>Why the risk check asked for more (a fixed list, never a score); null when it did not.</summary>
+    public IReadOnlyList<RiskReason>? Reasons { get; init; }
+    /// <summary>How risky the risk engine found it, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
 }
 
 /// <summary>

@@ -20,10 +20,23 @@ public sealed class LoginResource
     /// <summary>
     /// A push to the user's phone with every option: transaction details, the end
     /// user's IP and browser, number matching, the browser proof of silent sign-ins,
-    /// context for your Actions, security changes, a destination.
+    /// the page's Device risk identification, the silent check it follows
+    /// (<see cref="LoginRequestOptions.ParentCorrelationId"/>), context for your Actions,
+    /// security changes, a destination.
     /// With behavioral biometrics on, the answer has <see cref="LoginRequestResult.TelemetryToken"/>
-    /// for the <c>@touchque/web</c> widget.
+    /// for the <c>@touchque/web</c> widget. The answer has <c>CaseCode</c>, <c>Reasons</c> and
+    /// <c>RiskLevel</c>.
     /// </summary>
+    /// <example><code>
+    /// var device = Request.Form["touchque_request_id"].FirstOrDefault();
+    /// var risk = await tq.Risk.CheckAsync(new RiskCheckOptions { ExternalUsername = user, ClientIp = ip, DeviceRiskRequestId = device });
+    /// var sent = await tq.Login.RequestAsync(new LoginRequestOptions
+    /// {
+    ///     ExternalUsername = user, ClientIp = ip, DeviceRiskRequestId = device,
+    ///     ParentCorrelationId = risk.CorrelationId, // the push and the check are one sign-in
+    /// });
+    /// </code></example>
+    /// <exception cref="TouchqueRiskUnavailableException">503 risk_unavailable: the risk check could not answer and your workspace refuses then (retryable).</exception>
     public Task<LoginRequestResult> RequestAsync(LoginRequestOptions options, CancellationToken ct = default) =>
         _http.PostAsync<LoginRequestResult>("/login/request", options.ToJson(), ct);
 
@@ -45,6 +58,7 @@ public sealed class LoginResource
     /// <exception cref="TouchquePasskeyRequiredException">Only a passkey can approve (policy), or the user tapped Approve during a call (step_up).</exception>
     /// <exception cref="TouchqueRejectedException">The user rejected it.</exception>
     /// <exception cref="TouchqueTimeoutException">It expired or <see cref="LoginRequestOptions.Timeout"/> passed.</exception>
+    /// <exception cref="TouchqueRiskUnavailableException">503 risk_unavailable: the risk check could not answer and your workspace refuses then (retryable).</exception>
     public async Task<VerifyResult> VerifyAsync(LoginRequestOptions options, CancellationToken ct = default)
     {
         var sent = await RequestAsync(options, ct).ConfigureAwait(false);
@@ -181,10 +195,30 @@ public sealed record LoginRequestOptions
     /// </summary>
     public string? DeviceRisk { get; init; }
     /// <summary>
-    /// The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
-    /// Preferred over <see cref="DeviceRisk"/>; for this account only.
+    /// The Touchque Device Risk identification (from the Device Risk SDK's tag: its
+    /// <c>touchque_request_id</c> form field or the <c>X-Touchque-Device</c> header, or its identify
+    /// call), as it came; optional. Preferred over <see cref="DeviceRisk"/>; for this account only.
+    /// Sent whenever it is not null, <c>""</c> included (the page runs the tag and carried no
+    /// identification: device_identification_missing, measured only), cut to 64 characters. Leave it
+    /// null on pages without the tag.
     /// </summary>
     public string? DeviceRiskRequestId { get; init; }
+
+    /// <summary>
+    /// The sign-in this request belongs to: the <c>CorrelationId</c> of the <c>Risk.CheckAsync</c>
+    /// (or of the passkey sign-in step-up) that came before it for the same user, within 10
+    /// minutes. Touchque's risk engine then reads them as one sign-in; any other value is ignored.
+    /// Sent when not empty.
+    /// </summary>
+    public string? ParentCorrelationId { get; init; }
+
+    /// <summary>
+    /// Your page can run a passkey ceremony for this request (<c>@touchque/web</c>
+    /// <c>passkeys.approveLogin</c>). When Touchque's risk check asks for a phishing-resistant
+    /// approval and the user has a passkey, the request then waits for the passkey
+    /// (<c>RequiresPasskey</c>) instead of a push. Sent only when true.
+    /// </summary>
+    public bool PasskeyCapable { get; init; }
 
     /// <summary>
     /// A browser pairing by QR code (<see cref="TouchqueClient.QrPairings"/>), scanned and confirmed on the phone:
@@ -242,7 +276,9 @@ public sealed record LoginRequestOptions
         if (RequireBiometric) body["requireBiometric"] = true;
         if (RequireNumberMatch) body["requireNumberMatch"] = true;
         if (ChallengeDigits is 2 or 3) body["challengeDigits"] = ChallengeDigits.Value;
-        body.Put("expiresIn", ExpiresIn).Put("clientSignals", ClientSignals).Put("deviceRisk", string.IsNullOrEmpty(DeviceRisk) ? null : DeviceRisk).Put("deviceRiskRequestId", string.IsNullOrEmpty(DeviceRiskRequestId) ? null : DeviceRiskRequestId).Put("qrPairing", string.IsNullOrEmpty(QrPairing) ? null : QrPairing);
+        body.Put("expiresIn", ExpiresIn).Put("clientSignals", ClientSignals).Put("deviceRisk", string.IsNullOrEmpty(DeviceRisk) ? null : DeviceRisk).PutDeviceRiskRequestId(DeviceRiskRequestId).Put("qrPairing", string.IsNullOrEmpty(QrPairing) ? null : QrPairing);
+        body.Put("parentCorrelationId", ParentCorrelationId);
+        if (PasskeyCapable) body["passkeyCapable"] = true;
         if (Details is { Count: > 0 }) body["details"] = DetailsJson(Details);
         body.Put("browserProof", BrowserProof);
         if (Context is { Count: > 0 }) body["context"] = Json.ToNode(Context);
@@ -297,6 +333,8 @@ public sealed record LoginRequestResult : TouchqueObject
     public string? TelemetryToken { get; init; }
     public Canary? Canary { get; init; }
     public DestinationCheck? Destination { get; init; }
+    /// <summary>How risky Touchque's risk engine found the request, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
 }
 
 public sealed record LoginStatus : TouchqueObject
@@ -323,6 +361,8 @@ public sealed record LoginStatus : TouchqueObject
     /// <summary>When the request expires (ISO 8601; a Vishing Shield escalation to a passkey extends it), null when the API did not say or sent no string.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(LenientStringConverter))]
     public string? ExpiresAt { get; init; }
+    /// <summary>The request's risk level, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
 }
 
 public sealed record VerifyResult : TouchqueObject

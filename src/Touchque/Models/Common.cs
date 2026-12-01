@@ -29,6 +29,29 @@ public sealed record LoginDetail(string Label, string Value)
         pairs.Select(p => new LoginDetail(p.Key, p.Value)).ToList();
 }
 
+/// <summary>
+/// How risky Touchque's risk engine found a request, in one word instead of a score: the
+/// <c>RiskLevel</c> of the login answer and status, the passkey sign-in, the offline answers,
+/// <c>Recovery.StartAsync</c> and the login-result webhooks (<c>riskLevel</c>). Null from older
+/// servers. New values may be added in minor versions. <c>RiskScore</c>, where an answer still has
+/// it, is a capped sum of flag weights, not a probability: compare <c>RiskLevel</c> instead.
+/// </summary>
+public static class RiskLevel
+{
+    /// <summary>Allowed without number matching.</summary>
+    public const string Low = "low";
+    /// <summary>Number matching for a signal that is not a blind spot.</summary>
+    public const string Medium = "medium";
+    /// <summary>A hard signal.</summary>
+    public const string High = "high";
+    /// <summary>The risk engine refused it (BLOCK).</summary>
+    public const string Critical = "critical";
+    /// <summary>The only friction is a blind spot (no usable address, counters unavailable).</summary>
+    public const string Unknown = "unknown";
+    /// <summary>The risk engine gave no verdict.</summary>
+    public const string Unavailable = "unavailable";
+}
+
 /// <summary>A reason code and its English text (number matching, silent sign-ins, "Why?").</summary>
 public sealed record RiskReason : TouchqueObject
 {

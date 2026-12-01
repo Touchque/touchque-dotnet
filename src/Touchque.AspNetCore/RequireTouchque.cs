@@ -58,6 +58,32 @@ public sealed class TouchqueGuardOptions
     public bool Enroll { get; set; } = true;
 
     /// <summary>
+    /// The page's Device risk identification. Null (default): a form post's
+    /// <c>touchque_request_id</c> field (read only when the request has form content), then the
+    /// <c>X-Touchque-Device</c> header (<c>@touchque/web</c> sends it), forwarded as it came on a
+    /// new attempt (the push and the silent check). A JSON body is never read here; to forward
+    /// its <c>touchque_request_id</c>, return it from here (the context has the bound arguments).
+    /// A function that returns null forwards nothing (unless <see cref="DeviceRiskRequired"/>),
+    /// so <c>_ =&gt; null</c> turns it off.
+    /// </summary>
+    public Func<TouchqueGuardContext, string?>? DeviceRisk { get; set; }
+
+    /// <summary>
+    /// This route's pages always carry the Device risk tag, so a request without the
+    /// identification is sent as <c>""</c> (<c>device_identification_missing</c>, measured only).
+    /// Default false.
+    /// </summary>
+    public bool DeviceRiskRequired { get; set; }
+
+    /// <summary>
+    /// Your page runs the passkey step (<c>@touchque/web</c> with the relay mounted, so
+    /// <c>passkeys.approveLogin</c> works): when Touchque's risk check asks for a
+    /// phishing-resistant approval and the user has a passkey, the step is the passkey instead
+    /// of a push. Default false.
+    /// </summary>
+    public bool PasskeyCapable { get; set; }
+
+    /// <summary>
     /// Your app's own JSON body for refused answers (status 400 or more: 401, 403, 408, 423,
     /// 429, 500, 503); never called for a 202 step or on approval. What it returns is written
     /// with your app's JSON options (MVC's for <c>[RequireTouchque]</c>). When that gives a JSON
@@ -131,6 +157,8 @@ internal static class TouchqueGuardRunner
             BrowserProof = options.SilentSignIn is null ? null : req.Header(Guard.BrowserHeader),
             SilentSignIn = options.SilentSignIn,
             Context = options.Context?.Invoke(context),
+            DeviceRisk = await DeviceRiskAsync(context, options).ConfigureAwait(false),
+            PasskeyCapable = options.PasskeyCapable,
         };
         var client = Client(http);
         var result = client is null ? Guard.WithoutClient(input) : await Guard.RunAsync(client, input, http.RequestAborted).ConfigureAwait(false);
@@ -140,6 +168,32 @@ internal static class TouchqueGuardRunner
             return null;
         }
         return Answer(http, result, options.ErrorBody, client, mvc);
+    }
+
+    /// <summary>
+    /// The page's Device risk identification: the DeviceRisk option's, else a form post's
+    /// <c>touchque_request_id</c> (the form is read once and kept, so the endpoint still gets it),
+    /// then the <c>X-Touchque-Device</c> header.
+    /// </summary>
+    private static async Task<string?> DeviceRiskAsync(TouchqueGuardContext context, TouchqueGuardOptions options)
+    {
+        var req = context.HttpContext.Request;
+        if (options.DeviceRisk is { } own) return Guard.DeviceRiskInput(() => own(context), options.DeviceRiskRequired, null, null);
+        string? field = null;
+        if (req.HasFormContentType)
+        {
+            try
+            {
+                var form = await req.ReadFormAsync(context.HttpContext.RequestAborted).ConfigureAwait(false);
+                if (form.TryGetValue(Guard.DeviceRiskField, out var values) && values.Count > 0) field = values[0];
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or BadHttpRequestException)
+            {
+                // A form that cannot be read carries no identification; the endpoint meets the same error.
+            }
+        }
+        var header = req.Headers[Guard.DeviceHeader];
+        return Guard.DeviceRiskInput(null, options.DeviceRiskRequired, field, header.Count == 0 ? null : header[0]);
     }
 
     /// <summary>The registered client (built once, then kept). Null while it cannot be built for a setup error (logged once).</summary>
@@ -197,7 +251,7 @@ internal static class TouchqueGuardRunner
 /// <summary>
 /// A guard result that is not an approval as its HTTP answer, exactly as <c>RequireTouchque</c>,
 /// <c>[RequireTouchque]</c> and <c>MapTouchqueRelay</c> send it (they share the code): the status,
-/// <c>Cache-Control: no-store</c>, <c>Retry-After</c> on 423 and 429, <c>X-Touchque-State</c> and
+/// <c>Cache-Control: no-store</c>, <c>Retry-After</c> on 423, 429 and a 503 <c>risk_unavailable</c>, <c>X-Touchque-State</c> and
 /// <c>X-Touchque-Reason</c> on a refusal, and the JSON body. For a guard inside your handler:
 /// <code>
 /// if (r.Approved is null) return r.ToResult();

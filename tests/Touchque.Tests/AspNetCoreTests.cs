@@ -143,6 +143,52 @@ public class AspNetCoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RequireTouchqueForwardsTheFormFieldThenTheHeaderAndTheEndpointKeepsItsForm()
+    {
+        await _api.LinkAsync("ada@acme.com");
+        string? formSeen = null;
+        await using var app = await AppAsync(a =>
+        {
+            a.MapPost("/form", async (HttpContext http) =>
+            {
+                formSeen = (await http.Request.ReadFormAsync())["amount"];
+                return Results.Ok();
+            }).RequireTouchque("SEND_MONEY", o => o.PasskeyCapable = true);
+            a.MapPost("/json", (Transfer t) => Results.Ok()).RequireTouchque("SEND_MONEY", o => o.DeviceRiskRequired = true);
+        });
+        var client = app.GetTestClient();
+        HttpRequestMessage Form(string? field, string? header)
+        {
+            var values = new Dictionary<string, string> { ["amount"] = "250 EUR" };
+            if (field is not null) values[Guard.DeviceRiskField] = field;
+            var req = new HttpRequestMessage(HttpMethod.Post, "/form") { Content = new FormUrlEncodedContent(values) };
+            req.Headers.Add("X-User", "ada@acme.com");
+            if (header is not null) req.Headers.Add(Guard.DeviceHeader, header);
+            return req;
+        }
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(Form("form-1", "hdr-1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(Form(null, "hdr-2"))).StatusCode);
+        var json = Post("/json", "ada@acme.com", body: new Dictionary<string, string> { ["to"] = "Bo", ["amount"] = "1 EUR", [Guard.DeviceRiskField] = "body-1" });
+        Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(json)).StatusCode);
+
+        var pushes = (await _api.CallsAsync()).Where(c => (string?)c!["path"] == "/login/request").Select(c => (JsonObject)c!["body"]!).ToList();
+        Assert.Equal(3, pushes.Count);
+        Assert.Equal(new[] { "form-1", "hdr-2" }, pushes.Take(2).Select(p => (string?)p["deviceRiskRequestId"]));
+        Assert.All(pushes.Take(2), p => Assert.True((bool?)p["passkeyCapable"]));
+        // A JSON body is never read: DeviceRiskRequired sends the missing identification as "".
+        Assert.Equal("", (string?)pushes[2]["deviceRiskRequestId"]);
+        Assert.False(pushes[2].ContainsKey("passkeyCapable"));
+
+        // Approved: the endpoint still reads its form.
+        var token = (string)(await (await client.SendAsync(Form("form-1", null))).Content.ReadFromJsonAsync<JsonObject>())!["token"]!;
+        var again = Form("form-1", null);
+        again.Headers.Add(Guard.TokenHeader, token);
+        await _api.ApproveAsync();
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(again)).StatusCode);
+        Assert.Equal("250 EUR", formSeen);
+    }
+
+    [Fact]
     public async Task AGuardInsideAHandlerAnswersExactlyLikeTheAdapters()
     {
         await _api.LinkAsync("ada@acme.com");

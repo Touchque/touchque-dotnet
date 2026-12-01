@@ -49,7 +49,11 @@ public sealed class RecoveryResource
     /// <summary>
     /// Starts moving the user to a new phone. Call it only after the first factor.
     /// Throws <see cref="TouchqueApiException"/> with code not_enough_vouchers,
-    /// recovery_in_progress, blocked, frozen or rate_limited.
+    /// recovery_in_progress, blocked (<c>Reason</c> <c>risk</c> or <c>action</c>), frozen or
+    /// rate_limited, and <see cref="TouchqueRiskUnavailableException"/> (503 risk_unavailable) when
+    /// the risk check could not answer and your workspace refuses then. Pass what the reset page
+    /// sent (<c>DeviceRiskRequestId</c>, <c>ClientSignals</c>…) as you would to
+    /// <c>Login.RequestAsync</c>; the answer has <c>CaseCode</c> and <c>RiskLevel</c>.
     /// </summary>
     public Task<RecoveryCase> StartAsync(StartRecoveryOptions options, CancellationToken ct = default)
     {
@@ -64,6 +68,7 @@ public sealed class RecoveryResource
         body.Put("required", options.Required).Put("coolOffMinutes", options.CoolOffMinutes);
         if (options.Details is { Count: > 0 }) body["details"] = LoginRequestOptions.DetailsJson(options.Details);
         if (options.NoticeDetails is { Count: > 0 }) body["noticeDetails"] = LoginRequestOptions.DetailsJson(options.NoticeDetails);
+        body.PutEvidence(options.DeviceRiskRequestId, options.DeviceRisk, options.ClientSignals, options.SecurityChanges, options.Context);
         return _http.PostAsync<RecoveryCase>("/recovery/start", body, ct);
     }
 
@@ -118,6 +123,19 @@ public sealed record StartRecoveryOptions
     public IReadOnlyList<LoginDetail>? Details { get; init; }
     /// <summary>What the old phone shows (approve to move now, reject to stop).</summary>
     public IReadOnlyList<LoginDetail>? NoticeDetails { get; init; }
+    /// <summary>
+    /// The reset page's Device risk identification as it came, as <see cref="LoginRequestOptions.DeviceRiskRequestId"/>
+    /// takes it: sent whenever it is not null, <c>""</c> included, cut to 64 characters.
+    /// </summary>
+    public string? DeviceRiskRequestId { get; init; }
+    /// <summary>The page's device report from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? DeviceRisk { get; init; }
+    /// <summary>The end user's page check from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? ClientSignals { get; init; }
+    /// <summary>When the user's sign-in security last changed in your system.</summary>
+    public SecurityChanges? SecurityChanges { get; init; }
+    /// <summary>For your Touchque Actions only (<c>event.context</c>); never shown on the phone.</summary>
+    public IReadOnlyDictionary<string, object?>? Context { get; init; }
 }
 
 public sealed record RecoveryVoucherEligibility : TouchqueObject
@@ -190,6 +208,10 @@ public sealed record RecoveryCase : TouchqueObject
     public string? BindCode { get; init; }
     /// <summary>Start only: show it as a QR for the Touchque app on the new phone.</summary>
     public string? BindUri { get; init; }
+    /// <summary>Start only: the "Why?" case code of the start (<c>K7P-2QX</c>); null from older servers.</summary>
+    public string? CaseCode { get; init; }
+    /// <summary>Start only: how risky the risk engine found the start, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
 
     /// <summary>Still waiting for the new phone, the vouchers or the cooling-off.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

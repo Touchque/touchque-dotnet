@@ -154,7 +154,10 @@ public sealed class WebhookResource
     internal WebhookResource(string apiSecret) => _secret = apiSecret;
 
     /// <summary>
-    /// Verifies an incoming webhook and returns its payload.
+    /// Verifies an incoming webhook and returns its payload. A login result carries
+    /// <c>riskLevel</c>: how risky Touchque's risk engine found the request, in one word (see
+    /// <see cref="RiskLevel"/>; absent from older servers). <c>riskScore</c> next to it is a capped
+    /// sum of the risk flags' weights, not a probability: compare <c>riskLevel</c> instead.
     /// </summary>
     /// <param name="rawBody">The raw request body, exactly as received.</param>
     /// <param name="signature">The <c>x-signature</c> header; null uses the <c>signature</c> field inside the body.</param>

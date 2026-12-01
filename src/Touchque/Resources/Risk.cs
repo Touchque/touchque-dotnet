@@ -13,13 +13,17 @@ namespace Touchque;
 public sealed class RiskResource
 {
     private static readonly HashSet<string> AssuranceLevels = new() { "high", "normal", "low" };
+    /// <summary>A correlation id Touchque accepts back as <c>parentCorrelationId</c>.</summary>
+    private static readonly System.Text.RegularExpressions.Regex CorrelationIdShape = new("^[A-Za-z0-9._:-]{8,128}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private readonly TouchqueHttp _http;
 
     internal RiskResource(TouchqueHttp http) => _http = http;
 
     /// <summary>
     /// Should this sign-in ask the phone? Skip the push only when <c>Prompt</c> is
-    /// false; on any error, ask as usual. A critical action always asks.
+    /// false; on any error, ask as usual. A critical action always asks. The push that
+    /// follows is the same sign-in: pass the check's <c>CorrelationId</c> as its
+    /// <see cref="LoginRequestOptions.ParentCorrelationId"/>.
     /// </summary>
     public async Task<RiskCheckResult> CheckAsync(RiskCheckOptions options, CancellationToken ct = default)
     {
@@ -27,7 +31,7 @@ public sealed class RiskResource
         if (options.MaxAgeSeconds is < 0) throw new TouchqueConfigException("Risk.CheckAsync(): MaxAgeSeconds must be >= 0 (0 = always ask)");
         var body = new JsonObject { ["externalUsername"] = options.ExternalUsername };
         body.Put("type", options.Type).Put("clientIp", options.ClientIp).Put("userAgent", options.UserAgent)
-            .Put("browserProof", options.BrowserProof).Put("clientSignals", options.ClientSignals).Put("deviceRisk", options.DeviceRisk).Put("deviceRiskRequestId", options.DeviceRiskRequestId).Put("maxAgeSeconds", options.MaxAgeSeconds);
+            .Put("browserProof", options.BrowserProof).Put("clientSignals", options.ClientSignals).Put("deviceRisk", options.DeviceRisk).PutDeviceRiskRequestId(options.DeviceRiskRequestId).Put("maxAgeSeconds", options.MaxAgeSeconds);
         if (options.Context is { Count: > 0 }) body["context"] = Json.ToNode(options.Context);
         return ParseCheck(await _http.PostAsync("/risk/check", body, ct).ConfigureAwait(false));
     }
@@ -36,6 +40,8 @@ public sealed class RiskResource
     /// Reads a <c>POST /risk/check</c> answer, failing closed: <c>Prompt</c> is false
     /// ONLY when the answer says exactly <c>prompt: false</c> (a boolean). Malformed
     /// reasons become empty, and an unknown or missing assurance is <c>normal</c>.
+    /// <c>CorrelationId</c> is kept only in the shape Touchque takes back (8-128 characters
+    /// of A-Z, a-z, 0-9, ".", "_", ":", "-").
     /// </summary>
     public static RiskCheckResult ParseCheck(JsonNode? raw)
     {
@@ -58,6 +64,7 @@ public sealed class RiskResource
             Assurance = assurance is not null && AssuranceLevels.Contains(assurance) ? assurance : "normal",
             SilentMode = Json.Str(body, "silentMode") == "shadow" ? "shadow" : "enforce",
             CaseCode = Json.Str(body, "caseCode"),
+            CorrelationId = Json.Str(body, "correlationId") is { } id && CorrelationIdShape.IsMatch(id) ? id : null,
         };
     }
 
@@ -99,8 +106,11 @@ public sealed record RiskCheckOptions
     /// <summary>The Touchque Device Risk report (from the Device Risk SDK's <c>collect</c> call), passed through untouched; optional. A device signal is never silent.</summary>
     public string? DeviceRisk { get; init; }
     /// <summary>
-    /// The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
-    /// Preferred over <see cref="DeviceRisk"/>; for this account only.
+    /// The Touchque Device Risk identification (from the Device Risk SDK's tag: its
+    /// <c>touchque_request_id</c> form field or the <c>X-Touchque-Device</c> header, or its identify
+    /// call), as it came; optional. Preferred over <see cref="DeviceRisk"/>; for this account only.
+    /// Sent whenever it is not null, <c>""</c> included (the page runs the tag and carried none), cut
+    /// to 64 characters.
     /// </summary>
     public string? DeviceRiskRequestId { get; init; }
     /// <summary>Your own limit on how long ago the last phone approval in this browser may be; 0 = always ask. Touchque never goes beyond 7 days.</summary>
@@ -124,6 +134,12 @@ public sealed record RiskCheckResult : TouchqueObject
     public string SilentMode { get; init; } = "enforce";
     /// <summary>The check's "Why?" case code.</summary>
     public string? CaseCode { get; init; }
+    /// <summary>
+    /// This check's id. When it asks, pass it as <see cref="LoginRequestOptions.ParentCorrelationId"/>
+    /// on the login request that follows for the same user (within 10 minutes): Touchque then reads
+    /// both as one sign-in. Null from older servers.
+    /// </summary>
+    public string? CorrelationId { get; init; }
 }
 
 public sealed record RiskBrowser : TouchqueObject

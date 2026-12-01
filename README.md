@@ -145,8 +145,13 @@ whether it is critical. Define each one once, in the dashboard (**Developers →
 or from code:
 
 ```csharp
-await tq.ActionTypes.DefineAsync("SEND_MONEY", name: "Send money", critical: true);
+await tq.ActionTypes.DefineAsync("SEND_MONEY", name: "Send money", critical: true, category: "transfer");
 ```
+
+`category` groups the type's statistics: one of `ActionTypesResource.Categories` (`sign_in`, `payment`,
+`transfer`, `account`, `security`, `data_access`, `admin`, `other`; stored lower-case). Left out (null) it
+keeps what the dashboard has, `""` clears it, and any other value is a `TouchqueApiException` (400
+`invalid_request`, `Body["field"]` `category`). `ListAsync` returns it as `ActionTypeInfo.Category` (null when unset).
 
 The guard refuses what is not ready. A name that is not defined is a setup error
 (`TouchqueConfigException`, "Unknown action …"): the guard answers 500 with `reason: "misconfigured"`. A type
@@ -338,7 +343,89 @@ if (!risk.Prompt) SignIn(user);   // a known browser, nothing new: no push
 ```
 
 Fails closed: only an answer of exactly `prompt: false` skips the phone. `tq.Risk.BrowsersAsync()`
-lists a user's known browsers, `ForgetBrowsersAsync()` forgets them (after a password reset).
+lists a user's known browsers, `ForgetBrowsersAsync()` forgets them (after a password reset). Pass
+the check's `CorrelationId` as `ParentCorrelationId` on the push that follows (see below).
+
+## Risk level, Device risk and one sign-in across calls
+
+**`RiskLevel` instead of a score.** Approvals and decisions say how risky Touchque's risk engine
+found them in one word (the `RiskLevel` constants): `low` (allowed without number matching),
+`medium` (number matching for a signal that is not a blind spot), `high` (a hard signal),
+`critical` (the engine refused it), `unknown` (the only friction is a blind spot, such as no usable
+address) or `unavailable` (no verdict). It is on `LoginRequestResult`, `LoginStatus`,
+`WebAuthnPrimaryResult`, `OfflineChallenge`, `OfflineVerifyResult` and the `RecoveryCase` that
+`Recovery.StartAsync` returns, and in the login-result webhooks (`riskLevel`). `RiskScore`, where
+an answer still has it, is a capped sum of the risk flags' weights, not a probability: compare
+`RiskLevel`. Older servers leave it null.
+
+**The page's Device risk identification.** With the Device risk tag on the page, the form carries
+`touchque_request_id`, or the request the `X-Touchque-Device` header. Pass it as it came as
+`DeviceRiskRequestId` of `LoginRequestOptions`, `RiskCheckOptions`, `OfflineChallengeOptions`,
+`OfflineTotpVerifyOptions`, `WebAuthnPrimaryVerifyOptions` and `StartRecoveryOptions`: it is sent
+whenever it is not null, `""` included (the page should have carried one and did not:
+`device_identification_missing`, measured only), and cut to 64 characters. Leave it null on pages
+without the tag. The offline QR and code, passkey sign-in and recovery also take `ClientSignals`,
+`DeviceRisk`, `SecurityChanges` and `Context`, as `LoginRequestOptions` does, so your workspace's
+access rules and Actions see the same evidence on every channel; `WebAuthnPrimaryVerifyOptions` and
+`OfflineTotpVerifyOptions` also send the end user's `ClientIp` and `UserAgent`.
+
+**One sign-in across calls.** `RiskCheckResult.CorrelationId` is the check's id, and
+`WebAuthnPrimaryResult.CorrelationId` is set when it asks for a step-up. Pass it as
+`ParentCorrelationId` on the `Login.RequestAsync` that follows for the same user, within 10
+minutes: Touchque's risk engine then reads them as one sign-in (any other value is ignored). Set
+`PasskeyCapable` when your page can run a passkey ceremony for the request: when the risk check
+asks for a phishing-resistant approval and the user has a passkey, the request then waits for the
+passkey (`RequiresPasskey`) instead of a push. `OfflineChallengeOptions` and
+`OfflineTotpVerifyOptions` take it too: with it, such a QR or code is refused with
+`passkey_required` so your page asks for the passkey.
+
+```csharp
+var device = form["touchque_request_id"].FirstOrDefault() ?? headers["X-Touchque-Device"].FirstOrDefault();
+var passed = await tq.WebAuthn.PrimaryVerifyAsync(new WebAuthnPrimaryVerifyOptions
+{
+    AttemptId = attemptId, Response = response, ClientIp = ip, UserAgent = userAgent, DeviceRiskRequestId = device,
+});
+if (passed.RequiresStepUp)
+{
+    var sent = await tq.Login.RequestAsync(new LoginRequestOptions
+    {
+        ExternalUsername = passed.ExternalUsername!, ClientIp = ip, DeviceRiskRequestId = device,
+        ParentCorrelationId = passed.CorrelationId, PasskeyCapable = true,
+    });
+    // sent.RiskLevel, sent.CaseCode: "medium", "K7P-2QX"
+}
+```
+
+**The adapters do it for you.** The relay (`RelayHandler`, `MapTouchqueRelay`) forwards the page's
+identification by itself: the JSON body's `touchque_request_id` (`Guard.DeviceRiskField`) first, then
+the `X-Touchque-Device` header (`Guard.DeviceHeader`, sent by `@touchque/web`). `RequireTouchque`
+reads a form post's field (only when the request has form content; the form is kept, so your
+endpoint still reads it), then the header; a JSON body is never read there. A new attempt sends it
+on the push and on the silent check (polls send nothing), and the push after a silent check is
+linked to it. The relay says it can run the passkey step (`passkeyCapable`); set `PasskeyCapable`
+on `TouchqueGuardOptions` when your page runs it (`@touchque/web` with the relay mounted). Passkey
+sign-in forwards the identification, the address and the browser; the offline routes need none
+(Touchque links the push the QR follows). `RelayOptions` and `TouchqueGuardOptions` take
+`DeviceRisk` (your own source; one that returns null forwards nothing) and `DeviceRiskRequired`
+(your pages always carry the tag: a request without the identification is sent as `""`, measured
+only). Calling `Guard.RunAsync` yourself: set `GuardInput.DeviceRisk` and `PasskeyCapable`;
+`StartOptions` takes `DeviceRiskRequestId`, `ParentCorrelationId` and `PasskeyCapable`.
+
+```csharp
+app.MapPost("/transfer", (Transfer t) => Results.Ok()).RequireTouchque("SEND_MONEY", o =>
+{
+    o.DeviceRisk = c => c.Argument<Transfer>()?.TouchqueRequestId; // your own source: the JSON body's field
+    o.DeviceRiskRequired = true; // these pages always carry the tag: a missing identification is sent as ""
+    o.PasskeyCapable = true;     // the page runs @touchque/web's passkey step (relay mounted)
+});
+```
+
+**When the risk check cannot answer.** Your workspace decides (App user policy, "When the risk
+check cannot answer"): ask with number matching (the default), refuse critical actions, or refuse.
+A refusal throws `TouchqueRiskUnavailableException` (a `TouchqueApiException`, 503
+`risk_unavailable`): `Retryable` is true, try again after its `RetryAfter` seconds (30 when the API
+names none), and show its `CaseCode` if it keeps happening. The silent check never refuses: it
+asks.
 
 ## Passkeys, offline codes, recovery, help desk
 
@@ -704,7 +791,8 @@ var payload = purpose == "approve"
 
 | Exception | When |
 | --- | --- |
-| `TouchqueApiException` | Touchque answered with an error: `Status`, `Code` (`device_not_linked`, `already_used`…), `CaseCode`, `RetryAfter`, `Body` |
+| `TouchqueApiException` | Touchque answered with an error: `Status`, `Code` (`device_not_linked`, `already_used`…), `Reason`, `CaseCode`, `RetryAfter`, `Retryable`, `Body` |
+| `TouchqueRiskUnavailableException` | a `TouchqueApiException`: 503 `risk_unavailable`, the risk check could not answer and your workspace refuses then; `Retryable` true, `RetryAfter` (30 when the API names none) |
 | `TouchqueNetworkException` | the request never reached Touchque (safe to retry) |
 | `TouchqueRejectedException`, `TouchqueTimeoutException`, `TouchquePasskeyRequiredException` | `VerifyAsync` outcomes |
 | `TouchqueWebhookSignatureException`, `TouchqueWebhookReplayException` | webhooks |
@@ -712,6 +800,15 @@ var payload = purpose == "approve"
 | `TouchqueConfigException` | a missing key, an unknown action type, a wrong argument |
 
 A feature your organization cannot use here throws a `TouchqueFeatureException` (still a `TouchqueApiException`, status 403) with `Feature` (`device_risk`, `ai_agents`…) and `FeatureReason`: `TouchqueFeatureNotInPlanException`, `TouchqueFeatureReadOnlyException` or `TouchqueFeatureOffException` — not in its plan (an owner or admin adds it in the Touchque dashboard), being turned off (reads work for 14 days, changes are refused) or switched off on this Touchque deployment.
+
+Refusals to branch on are the `TouchqueErrorCodes` constants (`Code`; `Reason` says by what):
+`risk_unavailable` (503, above), `phone_not_attested` (403: your workspace accepts only an attested
+phone here), `passkey_required` (403, reason `action`: one of your Touchque Actions, or `risk`: the
+risk check), `blocked` (403, reason `action`, `risk`, `geo_policy`, `access_policy`…) and
+`requested_by_not_allowed` (400: a platform-only field this SDK never sends). `Offline.VerifyAsync`
+and `VerifyTotpAsync` return the 403 ones as an `OfflineVerifyResult` with `Approved` false, the code
+as `Reason`, what lay behind it as `Detail` and the refusal's `CaseCode`, except `risk_unavailable`,
+which throws.
 
 **"Why?" case codes.** Refusals and pushes carry a 6-character case code (`K7P-2QX`): show it
 ("Tell your support team: K7P-2QX"); your team opens the whole decision by it in the dashboard.

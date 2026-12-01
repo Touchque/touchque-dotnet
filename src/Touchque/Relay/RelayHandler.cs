@@ -102,6 +102,24 @@ public sealed record RelayOptions<TRequest>
     /// about it is new; if nothing is, it succeeds at once with no push.
     /// </summary>
     public SilentSignInOptions? SilentSignIn { get; init; }
+
+    /// <summary>
+    /// The page's Device risk identification, forwarded by POST /login (the push and the silent
+    /// check), POST /passkey/authenticate/verify and passkey registration. Null (default): the
+    /// JSON body's <c>touchque_request_id</c>, then the <c>X-Touchque-Device</c> header
+    /// (<c>@touchque/web</c> sends it). A function is your own source; one that returns null
+    /// forwards nothing (unless <see cref="DeviceRiskRequired"/>), so <c>_ =&gt; null</c> turns it
+    /// off. The offline routes need none: Touchque links the push's. POST /login also says
+    /// <c>passkeyCapable</c>: this handler's /passkey/login routes run the passkey step.
+    /// </summary>
+    public Func<TRequest, string?>? DeviceRisk { get; init; }
+
+    /// <summary>
+    /// Your sign-in pages always carry the Device risk tag, so a request without the
+    /// identification is sent as <c>""</c> (<c>device_identification_missing</c>, measured only).
+    /// Default false.
+    /// </summary>
+    public bool DeviceRiskRequired { get; init; }
 }
 
 /// <summary>
@@ -246,7 +264,12 @@ public sealed class RelayHandler<TRequest>
         var (user, refusal) = LoginUser(req);
         if (refusal is not null) return refusal;
         var details = _o.GetDetails?.Invoke(req.Native);
-        var input = GuardInputFrom(req, user!, _o.ActionType, details, _o.GetLoginUser is not null, _o.SilentSignIn);
+        var input = GuardInputFrom(req, user!, _o.ActionType, details, _o.GetLoginUser is not null, _o.SilentSignIn) with
+        {
+            DeviceRisk = DeviceRiskOf(req),
+            // @touchque/web runs the passkey step through this handler's /passkey/login routes.
+            PasskeyCapable = true,
+        };
         // Polling an approval already sent is not a new attempt: its own, larger per-IP budget, never the user's push budget.
         var poll = Guard.IsStatusPoll(_tq, input);
         var limited = poll
@@ -307,6 +330,17 @@ public sealed class RelayHandler<TRequest>
     }
 
     private static string? NonEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+    /// <summary>
+    /// The page's Device risk identification: the JSON body's <c>touchque_request_id</c>, then the
+    /// <c>X-Touchque-Device</c> header, or the DeviceRisk option's (see <see cref="Guard.DeviceRiskInput"/>).
+    /// </summary>
+    private string? DeviceRiskOf(RelayRequest<TRequest> req)
+    {
+        var field = req.Body[Guard.DeviceRiskField] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        var own = _o.DeviceRisk;
+        return Guard.DeviceRiskInput(own is null ? null : () => own(req.Native), _o.DeviceRiskRequired, field, req.Header(Guard.DeviceHeader));
+    }
 
     /// <summary>The end user's IP as /login and /enroll/start send it: null when unknown ("").</summary>
     private static string? ClientIp(RelayRequest<TRequest> req) => req.Ip.Length > 0 ? req.Ip : null;
@@ -430,7 +464,11 @@ public sealed class RelayHandler<TRequest>
         if (limited is not null) return limited;
         try
         {
-            var r = await _tq.WebAuthn.PrimaryVerifyAsync(BodyString(req.Body, "attemptId"), BodyObject(req.Body, "response"), ct).ConfigureAwait(false);
+            var r = await _tq.WebAuthn.PrimaryVerifyAsync(new WebAuthnPrimaryVerifyOptions
+            {
+                AttemptId = BodyString(req.Body, "attemptId"), Response = BodyObject(req.Body, "response"),
+                ClientIp = req.Ip.Length > 0 ? req.Ip : null, UserAgent = req.UserAgent, DeviceRiskRequestId = DeviceRiskOf(req),
+            }, ct).ConfigureAwait(false);
             if (r.Success)
             {
                 var res = new RelayResponse(200);
@@ -502,7 +540,7 @@ public sealed class RelayHandler<TRequest>
     {
         var userId = UserId(req);
         if (userId is null) return Unauthorized();
-        var input = GuardInputFrom(req, userId, PasskeyEnrollAction, null, false, null);
+        var input = GuardInputFrom(req, userId, PasskeyEnrollAction, null, false, null) with { DeviceRisk = DeviceRiskOf(req) };
         try
         {
             if (input.Token is null)

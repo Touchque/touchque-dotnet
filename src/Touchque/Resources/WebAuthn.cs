@@ -69,9 +69,31 @@ public sealed class WebAuthnResource
     /// <summary>
     /// Passwordless sign-in, step 2. On success <c>RequestId</c> is a CONFIRMED
     /// request; with <c>RequiresStepUp</c> start the normal push flow instead.
+    /// <see cref="PrimaryVerifyAsync(WebAuthnPrimaryVerifyOptions, CancellationToken)"/> also sends
+    /// the end user and the page's evidence.
     /// </summary>
     public Task<WebAuthnPrimaryResult> PrimaryVerifyAsync(string attemptId, JsonNode response, CancellationToken ct = default) =>
-        _http.PostAsync<WebAuthnPrimaryResult>("/webauthn/authenticate/primary/verify", new JsonObject { ["attemptId"] = attemptId, ["response"] = response.DeepClone() }, ct);
+        PrimaryVerifyAsync(new WebAuthnPrimaryVerifyOptions { AttemptId = attemptId, Response = response }, ct);
+
+    /// <summary>
+    /// Passwordless sign-in, step 2, with the end user's <c>ClientIp</c> and <c>UserAgent</c> and
+    /// what the page sent, as you would pass them to <c>Login.RequestAsync</c>. On success
+    /// <c>RequestId</c> is a CONFIRMED request. With <c>RequiresStepUp</c>, start the normal push
+    /// flow with the answer's <c>CorrelationId</c> as its <see cref="LoginRequestOptions.ParentCorrelationId"/>.
+    /// A 503 <c>risk_unavailable</c> throws <see cref="TouchqueRiskUnavailableException"/>.
+    /// </summary>
+    /// <example><code>
+    /// var r = await tq.WebAuthn.PrimaryVerifyAsync(new WebAuthnPrimaryVerifyOptions { AttemptId = id, Response = response, ClientIp = ip, UserAgent = ua });
+    /// if (r.RequiresStepUp)
+    ///     await tq.Login.RequestAsync(new LoginRequestOptions { ExternalUsername = r.ExternalUsername!, ParentCorrelationId = r.CorrelationId });
+    /// </code></example>
+    public Task<WebAuthnPrimaryResult> PrimaryVerifyAsync(WebAuthnPrimaryVerifyOptions options, CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["attemptId"] = options.AttemptId, ["response"] = options.Response.DeepClone() };
+        body.Put("clientIp", options.ClientIp).Put("userAgent", options.UserAgent);
+        body.PutEvidence(options.DeviceRiskRequestId, options.DeviceRisk, options.ClientSignals, options.SecurityChanges, options.Context);
+        return _http.PostAsync<WebAuthnPrimaryResult>("/webauthn/authenticate/primary/verify", body, ct);
+    }
 
     /// <summary>A user's passkeys (metadata only, no key material).</summary>
     public async Task<IReadOnlyList<WebAuthnCredential>> ListCredentialsAsync(string externalUsername, CancellationToken ct = default)
@@ -121,13 +143,51 @@ public sealed record WebAuthnPrimaryOptions : TouchqueObject
     public JsonObject? Options { get; init; }
 }
 
+/// <summary>Every field of <c>POST /webauthn/authenticate/primary/verify</c>.</summary>
+public sealed record WebAuthnPrimaryVerifyOptions
+{
+    /// <summary><see cref="WebAuthnPrimaryOptions.AttemptId"/>.</summary>
+    public required string AttemptId { get; init; }
+    /// <summary>The AuthenticationResponseJSON <c>navigator.credentials.get()</c> returned.</summary>
+    public required JsonNode Response { get; init; }
+    /// <summary>The end user's IP: the risk engine and your country and access rules read it.</summary>
+    public string? ClientIp { get; init; }
+    /// <summary>The end user's User-Agent, for the risk engine.</summary>
+    public string? UserAgent { get; init; }
+    /// <summary>
+    /// The page's Device risk identification as it came, as <see cref="LoginRequestOptions.DeviceRiskRequestId"/>
+    /// takes it: sent whenever it is not null, <c>""</c> included, cut to 64 characters.
+    /// </summary>
+    public string? DeviceRiskRequestId { get; init; }
+    /// <summary>The page's device report from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? DeviceRisk { get; init; }
+    /// <summary>The end user's page check from <c>@touchque/web</c>, passed through untouched.</summary>
+    public string? ClientSignals { get; init; }
+    /// <summary>When the user's sign-in security last changed in your system.</summary>
+    public SecurityChanges? SecurityChanges { get; init; }
+    /// <summary>For your Touchque Actions only (<c>event.context</c>); never shown on the phone.</summary>
+    public IReadOnlyDictionary<string, object?>? Context { get; init; }
+}
+
 public sealed record WebAuthnPrimaryResult : TouchqueObject
 {
     public bool Success { get; init; }
     public bool RequiresStepUp { get; init; }
     public string? ExternalUsername { get; init; }
+    /// <summary>A capped sum of the risk flags' weights, not a probability: compare <see cref="RiskLevel"/> instead.</summary>
     public double? RiskScore { get; init; }
+    /// <summary>How risky the risk engine found the sign-in, one of <see cref="Touchque.RiskLevel"/>; null from older servers.</summary>
+    public string? RiskLevel { get; init; }
     public string? RequestId { get; init; }
+    /// <summary>
+    /// With <c>RequiresStepUp</c>: this sign-in's id. Pass it as <see cref="LoginRequestOptions.ParentCorrelationId"/>
+    /// on the login request that steps it up, within 10 minutes. Null from older servers.
+    /// </summary>
+    public string? CorrelationId { get; init; }
+    /// <summary>The "Why?" case code of this decision (<c>K7P-2QX</c>).</summary>
+    public string? CaseCode { get; init; }
+    /// <summary>Why it needs a step-up (a fixed list, never a score); null when it does not.</summary>
+    public IReadOnlyList<RiskReason>? Reasons { get; init; }
 }
 
 public sealed record WebAuthnCredential : TouchqueObject

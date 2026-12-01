@@ -247,6 +247,38 @@ public class ContractTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ActionTypesCategory()
+    {
+        var tq = _api.Client();
+        Assert.Equal(new[] { "sign_in", "payment", "transfer", "account", "security", "data_access", "admin", "other" }, ActionTypesResource.Categories);
+
+        // Sent as given; the API stores it lower-case and the returned type reads it.
+        var t = await tq.ActionTypes.DefineAsync("PAYOUT", "Payout", category: "Payment");
+        JsonAssert.Equal(new { type = "PAYOUT", name = "Payout", category = "Payment" }, (await _api.LastCallAsync())["body"]);
+        Assert.Equal("payment", t.Category);
+        Assert.Equal("payment", Assert.Single(await tq.ActionTypes.ListAsync(), x => x.Type == "PAYOUT").Category);
+
+        // Omitted (null) is not sent and keeps the stored category.
+        await tq.ActionTypes.DefineAsync("PAYOUT", "Payout", critical: true);
+        var kept = (JsonObject)(await _api.LastCallAsync())["body"]!;
+        Assert.False(kept.ContainsKey("category"));
+        Assert.Equal("payment", Assert.Single(await tq.ActionTypes.ListAsync(), x => x.Type == "PAYOUT").Category);
+
+        // An empty string clears it: sent as JSON null.
+        var cleared = await tq.ActionTypes.DefineAsync("PAYOUT", "Payout", category: "");
+        var body = (JsonObject)(await _api.LastCallAsync())["body"]!;
+        Assert.True(body.ContainsKey("category"));
+        Assert.Null(body["category"]);
+        Assert.Null(cleared.Category);
+        Assert.Null(Assert.Single(await tq.ActionTypes.ListAsync(), x => x.Type == "PAYOUT").Category);
+
+        // An unknown value is the API's 400, with the field named.
+        var e = await Assert.ThrowsAsync<TouchqueApiException>(() => tq.ActionTypes.DefineAsync("PAYOUT", "Payout", category: "shopping"));
+        Assert.Equal((400, "invalid_request", "category"), (e.Status, e.Code, (string?)e.Body["field"]));
+        Assert.Contains("category must be one of", e.Message);
+    }
+
+    [Fact]
     public async Task GuardFullFlow()
     {
         await _api.LinkAsync("guard@acme.com");

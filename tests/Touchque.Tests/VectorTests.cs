@@ -182,6 +182,8 @@ public class VectorTests
                 Assert.Equal((bool)expected["prompt"]!, res.Prompt);
                 Assert.Equal(((JsonArray)expected["reasonCodes"]!).Select(x => (string)x!), res.Reasons.Select(r => r.Code));
                 Assert.Equal((string)expected["assurance"]!, res.Assurance);
+                // null: no correlationId in the result (absent, or not of the accepted shape).
+                Assert.Equal((string?)expected["correlationId"], res.CorrelationId);
             }
         }
     }

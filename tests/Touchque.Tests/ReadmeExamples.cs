@@ -59,7 +59,7 @@ internal static class ReadmeExamples
             ExternalUsername = "jane@acme.com",
             OnChallenge = c => Task.CompletedTask,
         });
-        await tq.ActionTypes.DefineAsync("SEND_MONEY", "Send money", critical: true);
+        await tq.ActionTypes.DefineAsync("SEND_MONEY", name: "Send money", critical: true, category: "transfer");
         await tq.Actions.DeployAsync("night-alert", new DeployActionOptions
         {
             Trigger = "approval.decided",
@@ -137,6 +137,38 @@ internal static class ReadmeExamples
     }
 
     /// <summary>"Guard inside your handler", the test bullet.</summary>
+    public sealed record DeviceTransfer(string Amount, string? TouchqueRequestId);
+
+    /// <summary>"The adapters do it for you" (Device risk).</summary>
+    public static void DeviceRiskAdapterExample(WebApplication app)
+    {
+        app.MapPost("/transfer", (DeviceTransfer t) => Results.Ok()).RequireTouchque("SEND_MONEY", o =>
+        {
+            o.DeviceRisk = c => c.Argument<DeviceTransfer>()?.TouchqueRequestId; // your own source: the JSON body's field
+            o.DeviceRiskRequired = true; // these pages always carry the tag: a missing identification is sent as ""
+            o.PasskeyCapable = true;     // the page runs @touchque/web's passkey step (relay mounted)
+        });
+    }
+
+    /// <summary>"Risk level, Device risk and one sign-in across calls".</summary>
+    public static async Task RiskFitExample(TouchqueClient tq, IFormCollection form, IHeaderDictionary headers, string attemptId, JsonNode response, string ip, string userAgent)
+    {
+        var device = form["touchque_request_id"].FirstOrDefault() ?? headers["X-Touchque-Device"].FirstOrDefault();
+        var passed = await tq.WebAuthn.PrimaryVerifyAsync(new WebAuthnPrimaryVerifyOptions
+        {
+            AttemptId = attemptId, Response = response, ClientIp = ip, UserAgent = userAgent, DeviceRiskRequestId = device,
+        });
+        if (passed.RequiresStepUp)
+        {
+            var sent = await tq.Login.RequestAsync(new LoginRequestOptions
+            {
+                ExternalUsername = passed.ExternalUsername!, ClientIp = ip, DeviceRiskRequestId = device,
+                ParentCorrelationId = passed.CorrelationId, PasskeyCapable = true,
+            });
+            // sent.RiskLevel, sent.CaseCode: "medium", "K7P-2QX"
+        }
+    }
+
     public static void TestServicesExample(string fakeApiUrl)
     {
         var factory = new Factory();

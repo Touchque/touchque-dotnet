@@ -30,20 +30,30 @@ public class TouchqueApiException : TouchqueException
     /// <summary>The decoded JSON body of the error.</summary>
     public JsonObject Body { get; }
 
-    /// <summary>Machine-readable error code, e.g. <c>device_not_linked</c>.</summary>
+    /// <summary>Machine-readable error code, e.g. <c>device_not_linked</c>; see <see cref="TouchqueErrorCodes"/>.</summary>
     public string? Code => Json.Str(Body, "code");
 
     /// <summary>The API's <c>error</c> field.</summary>
     public string? Error => Json.Str(Body, "error");
 
-    /// <summary>Why a request was refused (offline codes, blocked requests).</summary>
+    /// <summary>
+    /// Why a request was refused (offline codes, blocked requests). With the code
+    /// <c>passkey_required</c> or <c>blocked</c>: what lies behind it (<c>action</c>: one of
+    /// your Touchque Actions, <c>risk</c>…).
+    /// </summary>
     public string? Reason => Json.Str(Body, "reason");
 
     /// <summary>Offline sign: wrong codes left before the challenge locks.</summary>
     public int? AttemptsLeft => Json.Int(Body, "attemptsLeft");
 
-    /// <summary>Seconds to wait before retrying (429 / 423), from the body or the Retry-After header.</summary>
-    public int? RetryAfter => Json.Int(Body, "retryAfter");
+    /// <summary>Seconds to wait before retrying (429 / 423, 503 <c>risk_unavailable</c>), from the body or the Retry-After header.</summary>
+    public virtual int? RetryAfter => Json.Int(Body, "retryAfter");
+
+    /// <summary>
+    /// Whether the same call can succeed when tried again later: true only for
+    /// <see cref="TouchqueRiskUnavailableException"/> (503 <c>risk_unavailable</c>).
+    /// </summary>
+    public virtual bool Retryable => false;
 
     /// <summary>
     /// "Why?" case code of a refusal (<c>K7P-2QX</c>): show it to the user ("Tell
@@ -56,16 +66,64 @@ public class TouchqueApiException : TouchqueException
     public string? Route => Json.Str(Body, "route");
 
     /// <summary>
-    /// The exception for an error answer: a <see cref="TouchqueFeatureException"/>
-    /// subclass for the three feature codes, else a <see cref="TouchqueApiException"/>.
+    /// The exception for an error answer: <see cref="TouchqueRiskUnavailableException"/> for
+    /// <c>risk_unavailable</c>, a <see cref="TouchqueFeatureException"/> subclass for the three
+    /// feature codes, else a <see cref="TouchqueApiException"/>.
     /// </summary>
     public static TouchqueApiException For(int status, JsonObject? data, string? message = null) => Json.Str(data, "error") switch
     {
+        _ when Json.Str(data, "code") == TouchqueErrorCodes.RiskUnavailable => new TouchqueRiskUnavailableException(status, data, message),
+        TouchqueErrorCodes.RiskUnavailable => new TouchqueRiskUnavailableException(status, data, message),
         "feature_not_in_plan" => new TouchqueFeatureNotInPlanException(status, data, message),
         "feature_read_only" => new TouchqueFeatureReadOnlyException(status, data, message),
         "feature_off" => new TouchqueFeatureOffException(status, data, message),
         _ => new TouchqueApiException(status, data, message),
     };
+}
+
+/// <summary>
+/// <c>code</c> values of refusals a risk-aware integration branches on
+/// (<see cref="TouchqueApiException.Code"/>, and the <c>Reason</c> of an offline code that was
+/// not approved). Others exist: treat a code you do not know as a refusal. New codes are added
+/// in minor versions.
+/// </summary>
+public static class TouchqueErrorCodes
+{
+    /// <summary>
+    /// 503: Touchque's risk check could not answer and your workspace's setting for that
+    /// (<c>riskCheckUnavailable</c>) refuses this sign-in. Retryable: <see cref="TouchqueRiskUnavailableException"/>.
+    /// </summary>
+    public const string RiskUnavailable = "risk_unavailable";
+    /// <summary>403: your workspace accepts only a phone that proved it runs the genuine app (attestation) here.</summary>
+    public const string PhoneNotAttested = "phone_not_attested";
+    /// <summary>403: only a passkey may approve this; <c>Reason</c> <c>action</c> (one of your Touchque Actions) or <c>risk</c> (the risk check).</summary>
+    public const string PasskeyRequired = "passkey_required";
+    /// <summary>403: refused; <c>Reason</c> says by what: <c>action</c> (one of your Touchque Actions), <c>risk</c>, <c>geo_policy</c>, <c>access_policy</c>, <c>provisional</c>…</summary>
+    public const string Blocked = "blocked";
+    /// <summary>400: <c>requestedBy</c> is for Touchque's own platform only; this SDK never sends it.</summary>
+    public const string RequestedByNotAllowed = "requested_by_not_allowed";
+}
+
+/// <summary>
+/// Touchque's risk check could not answer and your workspace's "When the risk check cannot
+/// answer" setting (<c>riskCheckUnavailable</c>: refuse, or refuse for critical actions) refuses
+/// this sign-in (HTTP 503 <c>risk_unavailable</c>). Nothing was sent to the phone. Retryable: try
+/// again after <see cref="RetryAfter"/> seconds; show <see cref="TouchqueApiException.CaseCode"/>
+/// if it keeps happening. A <see cref="TouchqueApiException"/>, so existing <c>catch</c> blocks
+/// still see it.
+/// </summary>
+public class TouchqueRiskUnavailableException : TouchqueApiException
+{
+    /// <summary>The wait when the API names none, in seconds.</summary>
+    public const int DefaultRetryAfterSeconds = 30;
+
+    public TouchqueRiskUnavailableException(int status, JsonObject? data, string? message = null) : base(status, data, message) { }
+
+    /// <summary>Seconds to wait before trying again: the API's <c>retryAfter</c> (or Retry-After header), else 30.</summary>
+    public override int? RetryAfter => base.RetryAfter is > 0 ? base.RetryAfter : DefaultRetryAfterSeconds;
+
+    /// <summary>Always true: the same call can succeed once the risk check answers again.</summary>
+    public override bool Retryable => true;
 }
 
 /// <summary>Why a feature cannot be used here (<see cref="TouchqueFeatureException.FeatureReason"/>).</summary>

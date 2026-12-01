@@ -97,6 +97,16 @@ public sealed record StartOptions
     /// phone then gets <c>enroll</c> with reason <c>enrollment_off</c>.
     /// </summary>
     public bool Enroll { get; init; } = true;
+    /// <summary>
+    /// The page's Device risk identification, as it came (<c>touchque_request_id</c> or
+    /// <c>X-Touchque-Device</c>): sent whenever it is not null, <c>""</c> included (the page should
+    /// have carried one and did not), cut to 64 characters.
+    /// </summary>
+    public string? DeviceRiskRequestId { get; init; }
+    /// <summary>The silent check (or passkey step-up) this push follows: its <c>CorrelationId</c>.</summary>
+    public string? ParentCorrelationId { get; init; }
+    /// <summary>Your page can run the passkey step (<c>passkey_required</c>) for this request; sent only when true.</summary>
+    public bool PasskeyCapable { get; init; }
 }
 
 /// <summary>What an approved request must be for (checked by <see cref="TouchqueClient.CompleteAsync"/>).</summary>
@@ -136,6 +146,9 @@ internal static class Steps
                 Details = details,
                 BrowserProof = o.BrowserProof,
                 Context = o.Context,
+                DeviceRiskRequestId = o.DeviceRiskRequestId,
+                ParentCorrelationId = o.ParentCorrelationId,
+                PasskeyCapable = o.PasskeyCapable,
             }, ct).ConfigureAwait(false);
             var reasons = res.Reasons is { Count: > 0 } ? res.Reasons.Select(r => new RiskReason { Code = r.Code, Text = r.Text }).ToList() : null;
             var canary = string.IsNullOrEmpty(res.Canary?.Url) ? null : new Canary { Url = res.Canary!.Url };
